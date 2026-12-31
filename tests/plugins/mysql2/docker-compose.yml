@@ -58,7 +58,7 @@ services:
       timeout: 60s
       retries: 120
     entrypoint:
-      ["bash", "-c", "npx ts-node /app/tests/plugins/mysql/server.ts"]
+      ["bash", "-c", "npx ts-node /app/tests/plugins/mysql2/server.ts"]
     depends_on:
       collector:
         condition: service_healthy
@@ -79,7 +79,7 @@ services:
       timeout: 60s
       retries: 120
     entrypoint:
-      ["bash", "-c", "npx ts-node /app/tests/plugins/mysql/client.ts"]
+      ["bash", "-c", "npx ts-node /app/tests/plugins/mysql2/client.ts"]
     depends_on:
       server:
         condition: service_healthy
