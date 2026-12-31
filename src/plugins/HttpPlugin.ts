@@ -36,8 +36,12 @@ const addCarrierItems = (headers: any, items: CarrierItem[]) => {
     return items.reduce((all: any, item) => ({ ...all, [item.key]: item.value }), { ...headers });
 
   const pairs = items.map((item) => [item.key, item.value]);
+  // an array can hold a name twice, and Node.js joins the two values into one that the next agent cannot parse
+  const isCarrierItem = (name: any) => items.some((item) => item.key.toLowerCase() === String(name).toLowerCase());
 
-  return Array.isArray(headers[0]) ? [...headers, ...pairs] : headers.concat(...pairs);
+  if (Array.isArray(headers[0])) return [...headers.filter((header) => !isCarrierItem(header[0])), ...pairs];
+
+  return headers.filter((_, idx) => !isCarrierItem(headers[idx - (idx % 2)])).concat(...pairs);
 };
 
 class HttpPlugin implements SwPlugin {

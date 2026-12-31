@@ -166,4 +166,34 @@ describe('HttpPlugin client requests', () => {
     expect(received[0]['x-test']).toBe('1');
     expect(JSON.stringify(headers)).toBe(before);
   });
+
+  const sw8 = '1-dHJhY2U=-c2VnbWVudA==-0-c2VydmljZQ==-aW5zdGFuY2U=-L3Vw-cGVlcg==';
+
+  it.each([
+    ['a flat header array', ['Host', 'localhost', 'sw8', sw8, 'x-test', '1', 'SW8', sw8]],
+    [
+      'an array of header pairs',
+      [
+        ['sw8', sw8],
+        ['Host', 'localhost'],
+        ['SW8', sw8],
+        ['x-test', '1'],
+      ],
+    ],
+    ['an Expect header', { SW8: sw8, 'x-test': '1', Expect: '100-continue' }],
+  ])('replaces the trace context that is already in %s', async (_name, headers: any) => {
+    const before = JSON.stringify(headers);
+
+    await new Promise((resolve, reject) => {
+      http
+        .get({ host: '127.0.0.1', port, path: '/forward', headers }, (res) => res.resume().on('end', resolve))
+        .on('error', reject);
+    });
+
+    await expectOneExitSpan('/forward');
+    expect(received[0].sw8).not.toContain(',');
+    expect(received[0].sw8).not.toBe(sw8);
+    expect(received[0]['x-test']).toBe('1');
+    expect(JSON.stringify(headers)).toBe(before);
+  });
 });
