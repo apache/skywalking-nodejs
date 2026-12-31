@@ -51,7 +51,8 @@ export const wrapEmit = (span: Span, ee: any, doError: boolean = true, stop: any
 
         throw err;
       } finally {
-        if (stopIsFunc ? stop(event) : event === stop) span.stop();
+        // a stop event can come again (mysql2 emits `end` twice), then the stopped span only has to leave the context
+        if (span.depth > 0 && (stopIsFunc ? stop(event) : event === stop)) span.stop();
         else span.async();
       }
     },

@@ -25,6 +25,7 @@ import { AddressInfo } from 'net';
 import config, { finalizeConfig } from '../../src/config/AgentConfig';
 import { emitter } from '../../src/lib/EventEmitter';
 import MySQL2Plugin from '../../src/plugins/MySQL2Plugin';
+import ContextManager from '../../src/trace/context/ContextManager';
 import Segment from '../../src/trace/context/Segment';
 import SpanContext from '../../src/trace/context/SpanContext';
 
@@ -74,8 +75,9 @@ const startServer = async (): Promise<any> => {
 };
 
 describe('MySQL2Plugin', () => {
-  const Connection = (mysql as any).Connection;
+  const { Connection, Pool } = mysql as any;
   const { query, execute } = Connection.prototype;
+  const { getConnection } = Pool.prototype;
   const { sqlTraceParameters } = config;
   let segments: Segment[];
   let server: any;
@@ -128,6 +130,7 @@ describe('MySQL2Plugin', () => {
     config.sqlTraceParameters = sqlTraceParameters;
     emitter.off('segment-finished', onSegment);
     Object.assign(Connection.prototype, { query, execute });
+    Object.assign(Pool.prototype, { getConnection });
 
     await new Promise((resolve) => pool.end(resolve));
     await new Promise((resolve) => connection.end(resolve));
@@ -200,5 +203,49 @@ describe('MySQL2Plugin', () => {
 
     expect(await settled((callback) => connection.query('INSERT INTO t SET ?', { id: 1 }, callback))).toBeFalsy();
     expect(expectOneSpan('mysql/query', 'INSERT INTO t SET ?')['db.sql.parameters']).toBe('[{"id":1}]');
+  });
+
+  const options = () => ({ host: '127.0.0.1', port: server._server.address().port, user: 'root', database: 'test' });
+
+  it.each(['query', 'execute'])('leaves no span active when %s() fails without a callback', async (method) => {
+    const own: any = mysql.createConnection(options());
+
+    await new Promise((resolve) =>
+      own[method]('DELETE FROM missing')
+        .on('error', () => undefined)
+        .on('end', () => setImmediate(resolve)),
+    );
+
+    const active = await new Promise<any>((resolve) =>
+      own.query('DELETE FROM t', () => resolve(ContextManager.currentSpan)),
+    );
+
+    own.destroy();
+    expect(active?.operation).toBeUndefined();
+  });
+
+  it.each(['query', 'execute'])('keeps a waiting pool.%s() in the trace of its caller', async (method) => {
+    const own: any = mysql.createPool({ ...options(), connectionLimit: 1 });
+    const request = async (id: number) => {
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const entry = ContextManager.current.newEntrySpan(`/request-${id}`);
+
+      entry.start();
+      await own.promise()[method](`SELECT ${id}`);
+      entry.stop();
+    };
+
+    await Promise.all([1, 2, 3].map(request));
+    await new Promise((resolve) => own.end(resolve));
+
+    const found = segments.map(({ spans }) =>
+      spans
+        .map((span) => span.tags.find(({ key }) => key === 'db.statement')?.val ?? span.operation)
+        .sort()
+        .join(' + '),
+    );
+
+    expect(found.sort()).toEqual([1, 2, 3].map((id) => `/request-${id} + SELECT ${id}`));
   });
 });

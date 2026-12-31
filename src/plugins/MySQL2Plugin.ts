@@ -24,6 +24,7 @@ import Tag from '../Tag';
 import { SpanLayer } from '../proto/language-agent/Tracing_pb';
 import PluginInstaller from '../core/PluginInstaller';
 import { tagSqlParameters } from '../core/SqlParameters';
+import { AsyncResource } from 'async_hooks';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -44,10 +45,20 @@ class MySQL2Plugin implements SwPlugin {
   }
 
   install(installer: PluginInstaller): void {
-    const Connection = (installer.require?.('mysql2') ?? require('mysql2')).Connection;
+    const { Connection, Pool } = installer.require?.('mysql2') ?? require('mysql2');
 
     this.interceptStatement(Connection, 'query');
     this.interceptStatement(Connection, 'execute'); // prepared statements
+    this.interceptGetConnection(Pool);
+  }
+
+  private interceptGetConnection(Pool: any) {
+    const _getConnection = Pool.prototype.getConnection;
+
+    // a callback that waits for a connection is called by the request that releases one, but it belongs to its caller
+    Pool.prototype.getConnection = function (cb: any) {
+      return _getConnection.call(this, typeof cb === 'function' ? AsyncResource.bind(cb) : cb);
+    };
   }
 
   private interceptStatement(Connection: any, method: 'query' | 'execute') {
