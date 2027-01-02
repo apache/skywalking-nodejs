@@ -25,9 +25,24 @@ import { Component } from '../trace/Component';
 import Tag from '../Tag';
 import Span from '../trace/span/Span';
 import { SpanLayer } from '../proto/language-agent/Tracing_pb';
+import { CarrierItem } from '../trace/context/CarrierItem';
 import { ContextCarrier } from '../trace/context/ContextCarrier';
 import DummySpan from '../trace/span/DummySpan';
 import { ignoreHttpMethodCheck } from '../config/AgentConfig';
+
+// Node.js accepts headers as an object, as a flat [name, value, name, value] array or as an array of [name, value] pairs
+const addCarrierItems = (headers: any, items: CarrierItem[]) => {
+  if (!Array.isArray(headers))
+    return items.reduce((all: any, item) => ({ ...all, [item.key]: item.value }), { ...headers });
+
+  const pairs = items.map((item) => [item.key, item.value]);
+  // an array can hold a name twice, and Node.js joins the two values into one that the next agent cannot parse
+  const isCarrierItem = (name: any) => items.some((item) => item.key.toLowerCase() === String(name).toLowerCase());
+
+  if (Array.isArray(headers[0])) return [...headers.filter((header) => !isCarrierItem(header[0])), ...pairs];
+
+  return headers.filter((_, idx) => !isCarrierItem(headers[idx - (idx % 2)])).concat(...pairs);
+};
 
 class HttpPlugin implements SwPlugin {
   readonly module = 'http';
@@ -56,12 +71,14 @@ class HttpPlugin implements SwPlugin {
           : typeof url === 'string'
           ? new URL(url) // TODO: this may throw invalid URL
           : {
-              host: (url.host || url.hostname || 'unknown') + ':' + (url.port || 80),
+              host: (url.hostname || url.host || 'unknown') + ':' + (url.port || 80), // url.parse() has the port in host too
               pathname: url.path || '/',
             };
 
       const operation = pathname.replace(/\?.*$/g, '');
-      const method = arguments[url instanceof URL || typeof url === 'string' ? 1 : 0]?.method || 'GET';
+      const idxOptions = url instanceof URL || typeof url === 'string' ? 1 : 0;
+      const options = arguments[idxOptions];
+      const method = options?.method || 'GET';
       const span = ignoreHttpMethodCheck(method)
         ? DummySpan.create()
         : ContextManager.current.newExitSpan(operation, Component.HTTP);
@@ -112,28 +129,31 @@ class HttpPlugin implements SwPlugin {
 
         if (idxCallback) arguments[idxCallback] = responseCB;
 
-        let arg0 = arguments[0];
-        const expect = arg0.headers && (arg0.headers.Expect || arg0.headers.expect);
+        const items = span.inject().items;
+        const headers = options?.headers;
+        // with these headers the request writes its header block at once, and setHeader() throws after that
+        const isHeaderStored =
+          Array.isArray(headers) ||
+          Object.keys(headers ?? {}).some((name) => name.toLowerCase() === 'expect' && headers[name]);
 
-        if (expect === '100-continue') {
-          span.inject().items.forEach((item) => {
-            arg0.headers[item.key] = item.value;
-          });
-        }
+        if (isHeaderStored) arguments[idxOptions] = { ...options, headers: addCarrierItems(headers, items) };
 
         const req: ClientRequest = _request.apply(this, arguments);
 
-        span
-          .inject()
-          .items.filter((item) => expect != '100-continue')
-          .forEach((item) => req.setHeader(item.key, item.value));
+        if (!isHeaderStored) items.forEach((item) => req.setHeader(item.key, item.value));
 
         wrapEmit(span, req, true, 'close');
 
         req.on('timeout', () => span.log('Timeout', true));
         req.on('abort', () => span.log('Abort', (span.errored = true)));
 
-        if (!idxCallback) req.on('response', copyStatusAndWrapEmit);
+        if (!idxCallback)
+          req.on('response', (res: IncomingMessage) => {
+            copyStatusAndWrapEmit(res);
+
+            // Node.js discards a response that has no listener, and this listener must not change that
+            if (req.listenerCount('response') === 1) res.resume();
+          });
 
         span.async();
 
@@ -144,6 +164,17 @@ class HttpPlugin implements SwPlugin {
 
         throw err;
       }
+    };
+
+    const request = module.request;
+
+    // the original get() calls the request() inside its module, not the exported one that is replaced above
+    module.get = function () {
+      const req: ClientRequest = request.apply(this, arguments);
+
+      req.end();
+
+      return req;
     };
   }
 
