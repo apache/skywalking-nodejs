@@ -49,7 +49,7 @@ class MySQL2Plugin implements SwPlugin {
 
     this.interceptStatement(Connection, 'query');
     this.interceptStatement(Connection, 'execute'); // prepared statements
-    this.interceptGetConnection(Pool);
+    if (Pool) this.interceptGetConnection(Pool); // not exported before mysql2 1.5.0
   }
 
   private interceptGetConnection(Pool: any) {

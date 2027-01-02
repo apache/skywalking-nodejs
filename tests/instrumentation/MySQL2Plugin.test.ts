@@ -205,6 +205,20 @@ describe('MySQL2Plugin', () => {
     expect(expectOneSpan('mysql/query', 'INSERT INTO t SET ?')['db.sql.parameters']).toBe('[{"id":1}]');
   });
 
+  it('installs with mysql2 before 1.5.0, which does not export Pool', () => {
+    class OldConnection {
+      query() {}
+      execute() {}
+    }
+
+    const { query: oldQuery, execute: oldExecute } = OldConnection.prototype;
+
+    MySQL2Plugin.install({ require: () => ({ Connection: OldConnection }) } as any);
+
+    expect(OldConnection.prototype.query).not.toBe(oldQuery);
+    expect(OldConnection.prototype.execute).not.toBe(oldExecute);
+  });
+
   const options = () => ({ host: '127.0.0.1', port: server._server.address().port, user: 'root', database: 'test' });
 
   it.each(['query', 'execute'])('leaves no span active when %s() fails without a callback', async (method) => {
