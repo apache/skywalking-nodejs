@@ -24,24 +24,24 @@ import agent from '../../../src';
 agent.start({
   serviceName: 'server',
   maxBufferSize: 1000,
-})
+});
 
 const server = http.createServer((req, res) => {
   const connection = mysql.createConnection({
     host: process.env.MYSQL_HOST || 'mysql',
     user: 'root',
     password: 'root',
-    database: 'test'
+    database: 'test',
   });
-  connection.query(
-    'SELECT * FROM `user` WHERE `name` = "u1"',
-    function (err: any, results: any, fields: any) {
-      res.end(JSON.stringify({
+  connection.query('SELECT * FROM `user` WHERE `name` = "u1"');
+  connection.execute('SELECT * FROM `user` WHERE `name` = ?', ['u2'], function (err: any, results: any, fields: any) {
+    res.end(
+      JSON.stringify({
         results,
-        fields
-      }))
-    }
-  );
-})
+        fields,
+      }),
+    );
+  });
+});
 
 server.listen(5000, () => console.info('Listening on port 5000...'));

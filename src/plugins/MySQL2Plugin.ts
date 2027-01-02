@@ -23,7 +23,8 @@ import { Component } from '../trace/Component';
 import Tag from '../Tag';
 import { SpanLayer } from '../proto/language-agent/Tracing_pb';
 import PluginInstaller from '../core/PluginInstaller';
-import agentConfig from '../config/AgentConfig';
+import { tagSqlParameters } from '../core/SqlParameters';
+import { AsyncResource } from 'async_hooks';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -44,14 +45,30 @@ class MySQL2Plugin implements SwPlugin {
   }
 
   install(installer: PluginInstaller): void {
-    const Connection = (installer.require?.('mysql2') ?? require('mysql2')).Connection;
-    const _query = Connection.prototype.query;
+    const { Connection, Pool } = installer.require?.('mysql2') ?? require('mysql2');
 
-    Connection.prototype.query = function (sql: any, values: any, cb: any) {
-      let query: any;
+    this.interceptStatement(Connection, 'query');
+    this.interceptStatement(Connection, 'execute'); // prepared statements
+    if (Pool) this.interceptGetConnection(Pool); // not exported before mysql2 1.5.0
+  }
+
+  private interceptGetConnection(Pool: any) {
+    const _getConnection = Pool.prototype.getConnection;
+
+    // a callback that waits for a connection is called by the request that releases one, but it belongs to its caller
+    Pool.prototype.getConnection = function (cb: any) {
+      return _getConnection.call(this, typeof cb === 'function' ? AsyncResource.bind(cb) : cb);
+    };
+  }
+
+  private interceptStatement(Connection: any, method: 'query' | 'execute') {
+    const _method = Connection.prototype[method];
+
+    Connection.prototype[method] = function (sql: any, values: any, cb: any) {
+      let command: any;
 
       const host = `${this.config.host}:${this.config.port}`;
-      const span = ContextManager.current.newExitSpan('mysql/query', Component.MYSQL);
+      const span = ContextManager.current.newExitSpan(`mysql/${method}`, Component.MYSQL);
 
       span.start();
 
@@ -63,61 +80,23 @@ class MySQL2Plugin implements SwPlugin {
         span.tag(Tag.dbType('Mysql'));
         span.tag(Tag.dbInstance(`${this.config.database}`));
 
-        let _sql: any;
-        let _values: any;
-        let streaming: any;
+        const _sql = typeof sql === 'object' ? sql.sql : sql;
+        const _values = values === undefined || typeof values === 'function' ? sql.values : values;
+        let streaming = false;
 
-        if (typeof sql === 'function') {
-          sql = wrapCallback(span, sql, 0);
-        } else if (typeof sql === 'object') {
-          _sql = sql.sql;
-
-          if (typeof values === 'function') {
-            values = wrapCallback(span, values, 0);
-            _values = sql.values;
-          } else if (values !== undefined) {
-            _values = values;
-
-            if (typeof cb === 'function') {
-              cb = wrapCallback(span, cb, 0);
-            } else {
-              streaming = true;
-            }
-          } else {
-            streaming = true;
-          }
-        } else {
-          _sql = sql;
-
-          if (typeof values === 'function') {
-            values = wrapCallback(span, values, 0);
-          } else if (values !== undefined) {
-            _values = values;
-
-            if (typeof cb === 'function') {
-              cb = wrapCallback(span, cb, 0);
-            } else {
-              streaming = true;
-            }
-          } else {
-            streaming = true;
-          }
-        }
+        if (typeof cb === 'function') cb = wrapCallback(span, cb, 0);
+        else if (typeof values === 'function') values = wrapCallback(span, values, 0);
+        // a pool passes a Query object that already has its callback
+        else if (typeof sql.onResult === 'function') sql.onResult = wrapCallback(span, sql.onResult, 0);
+        else streaming = true;
 
         span.tag(Tag.dbStatement(`${_sql}`));
 
-        if (agentConfig.sqlTraceParameters && _values) {
-          let vals = _values.map((v: any) => (v === undefined ? 'undefined' : JSON.stringify(v))).join(', ');
+        tagSqlParameters(span, _values);
 
-          if (vals.length > agentConfig.sqlParametersMaxLength)
-            vals = vals.slice(0, agentConfig.sqlParametersMaxLength) + ' ...';
+        command = _method.call(this, sql, values, cb);
 
-          span.tag(Tag.dbSqlParameters(`[${vals}]`));
-        }
-
-        query = _query.call(this, sql, values, cb);
-
-        if (streaming) wrapEmit(span, query, true, 'end');
+        if (streaming) wrapEmit(span, command, true, 'end');
       } catch (e) {
         span.error(e);
         span.stop();
@@ -127,7 +106,7 @@ class MySQL2Plugin implements SwPlugin {
 
       span.async();
 
-      return query;
+      return command;
     };
   }
 }

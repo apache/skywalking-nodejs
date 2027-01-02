@@ -23,7 +23,7 @@ import { Component } from '../trace/Component';
 import Tag from '../Tag';
 import { SpanLayer } from '../proto/language-agent/Tracing_pb';
 import PluginInstaller from '../core/PluginInstaller';
-import agentConfig from '../config/AgentConfig';
+import { tagSqlParameters } from '../core/SqlParameters';
 
 class MySQLPlugin implements SwPlugin {
   readonly module = 'mysql';
@@ -92,14 +92,7 @@ class MySQLPlugin implements SwPlugin {
 
         span.tag(Tag.dbStatement(`${_sql}`));
 
-        if (agentConfig.sqlTraceParameters && _values) {
-          let vals = _values.map((v: any) => (v === undefined ? 'undefined' : JSON.stringify(v))).join(', ');
-
-          if (vals.length > agentConfig.sqlParametersMaxLength)
-            vals = vals.slice(0, agentConfig.sqlParametersMaxLength) + ' ...';
-
-          span.tag(Tag.dbSqlParameters(`[${vals}]`));
-        }
+        tagSqlParameters(span, _values);
 
         query = _query.call(this, sql, values, cb);
 
