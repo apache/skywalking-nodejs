@@ -71,7 +71,7 @@ class HttpPlugin implements SwPlugin {
           : typeof url === 'string'
           ? new URL(url) // TODO: this may throw invalid URL
           : {
-              host: (url.host || url.hostname || 'unknown') + ':' + (url.port || 80),
+              host: (url.hostname || url.host || 'unknown') + ':' + (url.port || 80), // url.parse() has the port in host too
               pathname: url.path || '/',
             };
 
@@ -132,7 +132,9 @@ class HttpPlugin implements SwPlugin {
         const items = span.inject().items;
         const headers = options?.headers;
         // with these headers the request writes its header block at once, and setHeader() throws after that
-        const isHeaderStored = Array.isArray(headers) || headers?.Expect || headers?.expect;
+        const isHeaderStored =
+          Array.isArray(headers) ||
+          Object.keys(headers ?? {}).some((name) => name.toLowerCase() === 'expect' && headers[name]);
 
         if (isHeaderStored) arguments[idxOptions] = { ...options, headers: addCarrierItems(headers, items) };
 

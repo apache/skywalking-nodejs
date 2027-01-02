@@ -22,6 +22,7 @@
 import * as http from 'http';
 import * as https from 'https';
 import { AddressInfo } from 'net';
+import { parse } from 'url';
 import config, { finalizeConfig } from '../../src/config/AgentConfig';
 import { emitter } from '../../src/lib/EventEmitter';
 import HttpPlugin from '../../src/plugins/HttpPlugin';
@@ -195,5 +196,25 @@ describe('HttpPlugin client requests', () => {
     expect(received[0].sw8).not.toBe(sw8);
     expect(received[0]['x-test']).toBe('1');
     expect(JSON.stringify(headers)).toBe(before);
+  });
+
+  it('accepts the Expect header in any letter case', async () => {
+    const headers = { EXPECT: '100-continue' };
+
+    await new Promise((resolve, reject) => {
+      http
+        .get({ host: '127.0.0.1', port, path: '/expect', headers }, (res) => res.resume().on('end', resolve))
+        .on('error', reject);
+    });
+
+    await expectOneExitSpan('/expect');
+  });
+
+  it('reports the peer once for options from url.parse()', async () => {
+    await new Promise((resolve, reject) => {
+      http.get(parse(`http://127.0.0.1:${port}/parsed`), (res) => res.resume().on('end', resolve)).on('error', reject);
+    });
+
+    await expectOneExitSpan('/parsed');
   });
 });
